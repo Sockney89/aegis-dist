@@ -121,3 +121,117 @@ net.udp_close(s)
 
 `UdpPacket` has fields `data: Str`, `host: Str`, `port: Int`. Polling uses the
 same event bitmask as TCP (`1` = readable, `2` = writable).
+## Async I/O (reactor)
+
+Aegis has no `async`/`await`. Concurrency is the actor/event model, and I/O
+integrates into the same runtime event loop through a **main-thread reactor**:
+a socket is *watched* for readiness, and a retained closure runs when it becomes
+ready. The closure captures whatever state it needs (including `Net` and the
+handle) and may `emit` events into the actor loop.
+
+```aegis
+let net = Net {}
+net.init()
+let l = net.listen("127.0.0.1", 0)
+net.listener_set_nonblocking(l, true)
+let port = net.port(l)
+
+net.watch_listener(l, 1, | | {
+    let c = net.accept(l)
+    if c != null {
+        net.set_nonblocking(c, true)
+        let raw = net.recv(c, 4096)
+        net.send(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        net.close_conn(c)
+    }
+    net.unwatch_listener(l)
+    println("async io OK")
+})
+```
+
+| Method | Returns | Notes |
+| --- | --- | --- |
+| `watch_conn(conn, events, handler)` | `Int` | register a connection; 0 on success |
+| `unwatch_conn(conn)` | | remove interest |
+| `watch_listener(l, events, handler)` | `Int` | register a listener |
+| `unwatch_listener(l)` | | remove interest |
+| `watch_udp(sock, events, handler)` | `Int` | register a UDP socket |
+| `unwatch_udp(sock)` | | remove interest |
+
+`events` uses the same bitmask as `poll`: `1` = readable, `2` = writable,
+`4` = error/hup. `io_watch` / `io_unwatch` are the underlying builtins and
+accept any handle kind.
+
+### Contract and pitfalls
+
+- **Callbacks must be non-blocking.** A blocking `recv`/`accept` stalls the
+  whole reactor. Put the socket in non-blocking mode (`set_nonblocking`) and
+  drain in a loop until `recv` returns `""`.
+- **Level-triggered readiness.** A ready socket stays ready until drained, so a
+  writable socket whose buffer always has space will re-fire every iteration.
+  Watch for writability only while there is pending output, and unwatch once
+  drained.
+- **Callbacks are not event handlers.** They run on the main thread with no
+  current event, so `event_arg` / `event_id` are not meaningful; capture
+  needed data through the closure.
+- **Exit semantics.** The program (and the event loop) exits only when the
+  watch set is empty **and** there are no queued events, timers, or in-flight
+  handlers. A long-lived server therefore runs until the process is killed;
+  one-shot tests must call the matching `unwatch_*`. Forgetting to unwatch is
+  the most common cause of a hang.
+- **Env lifetime.** The closure environment is retained on watch and released
+  on unwatch or on socket close, so captures (including containers) stay alive
+  for the lifetime of the watch.
+- **TLS.** Watched TLS connections poll through the same readiness path; the
+  TLS pending-data case is handled inside `poll`.
+
+## IPv6
+
+TCP listeners and connections now accept IPv6 hosts (`"::1"`, `"::"`, or any
+IPv6 literal). Numeric IPv6 addresses are detected via `inet_pton`; hostnames
+are resolved with `getaddrinfo` over both `AF_INET` and `AF_INET6`.
+
+```aegis
+let l = net.listen("::1", 0)
+let port = net.port(l)
+let conn = net.connect("::1", port)
+```
+
+`net.listen("::", 0)` binds a dual-stack listener on platforms that allow it.
+
+## DNS resolution
+
+`net.dns_resolve(host)` returns the first resolved address as a string
+(IPv4 preferred, then IPv6). Numeric addresses pass through unchanged.
+
+```aegis
+let ip = net.dns_resolve("localhost")   // "127.0.0.1" or "::1"
+```
+
+Asynchronous resolution can be done with `thread_spawn` wrapping
+`dns_resolve` for non-blocking use with the reactor.
+
+## Connect timeout
+
+`net.connect_timeout(host, port, timeout_ms)` dials with a bounded timeout
+instead of the OS default.
+
+## Connection pooling
+
+A `Pool` reuses idle connections per host/port with an idle timeout:
+
+```aegis
+let pool = Pool {}
+let p = pool.new(4, 5000)          // max 4 idle, 5s idle timeout
+let c = pool.acquire(p, host, port)
+net.send(c, "GET / HTTP/1.1\r\n\r\n")
+let resp = net.recv(c, 4096)
+pool.release_host(p, c, host, port)  // return to pool
+println("idle=" + str(pool.size(p)))
+pool.close(p)
+```
+
+`release` (without host) stores the connection without host metadata (less
+useful for reuse); prefer `release_host`. Expired idle connections are closed
+automatically on acquire.
+

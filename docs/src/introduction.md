@@ -10,16 +10,24 @@ both humans and models can hold the entire language in one context window.
 
 - **Stack-by-default memory.** The compiler allocates on the stack and only
   introduces automatic reference counting (ARC) where data provably escapes
-  the current frame. No `Box`/`Rc` spellings: escape is inferred.
+  the current frame. No `Box`/`Rc` spellings: escape is inferred. Container
+  references are retained/released correctly at scope end for ordinary
+  bindings; **strings are immutable + never reclaimed; boxed structs/enums are
+  intentionally not deep-freed**; some expression-temporary + nested-container
+  reclamation gaps are known.
 - **Errors are values.** There is no `try`/`catch`/`throw`. Functions return
   `Result[T, E]`; the compiler rejects code that ignores an unhandled
-  `Result` or `Option`.
+  `Result` or `Option`. (`Option[T]`; `ok`/`err`/`some`/`none`; `?`. `null`
+  only for opaque `Handle[T]`.)
 - **Design by contract.** `requires` / `ensures` / `old(...)` annotate the
   edges of every function and check them at runtime; the state machine support
   turns "which state is this domain object in" into a compile-checked fact.
-- **Concurrency as actors.** No mutexes. Structs communicate via `emit` events
-  and `on` handlers. Values are never silently shared between execution
-  contexts.
+- **Concurrency as actors + opt-in shared state.** No source-level mutexes;
+  structs communicate via `emit` events + `on` handlers; no values are silently
+  shared. Builds are single-threaded + deterministic by default. Opt-in
+  `--threads`, `thread_spawn`, mutex-backed `SharedList` / `SharedMap` /
+  `SharedQueue`, `Channel`, condvars, `serve_threaded`; shared mutation
+  opt-in; plain containers are not automatically thread-safe.
 - **Composition, not inheritance.** Data lives in `struct`, behavior in
   `impl`. No `class`, no `extends`.
 

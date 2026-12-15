@@ -27,7 +27,7 @@ operation has no source-level expression:
 | `Float` | `ceil()` | `Float` | smallest integer `>= self` |
 | `Float` | `trunc()` | `Float` | round toward zero |
 | `Float` | `round()` | `Float` | nearest integer, halves away from zero |
-| `Float` | `sqrt()` | `Float` | |
+| `Float` | `sqrt()` | `Float` | square root; a negative input returns NaN (all comparisons on NaN are false — guard with `x >= 0.0` or a `requires` clause) |
 | `Float` | `pow(e)` | `Float` | `self` raised to `e`; `e` must be a `Float` |
 | `Float` | `sin()` / `cos()` / `tan()` | `Float` | argument in radians |
 | `Float` | `log()` / `log10()` / `exp()` | `Float` | natural / base-10 / `e^x` |
@@ -45,8 +45,8 @@ let h = 42.pad(5)         // "00042"
 ```
 
 `format`/`pad` produce text; use them where a value must be printed with
-fixed decimals or zero-padded width (interpolation format specifiers â€”
-`"{x:.2f}"`, `"{i:05d}"` â€” cover the same need inline).
+fixed decimals or zero-padded width (interpolation format specifiers —
+`"{x:.2f}"`, `"{i:05d}"` — cover the same need inline).
 
 Argument types are checked like any other method, so `(2.0).pow(3)` (an `Int`
 exponent) is rejected with `pow exponent must be a Float, got Int`. Use

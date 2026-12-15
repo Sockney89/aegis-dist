@@ -36,7 +36,8 @@ standard library support, and what is still on the way.
 - Math and transcendental functions, string operations, and `List`/`Map`
   builtins; `ord`/`chr` and `sleep`.
 - In-Aegis collections: `Stack`, `Set`, `Queue`, and `Deque`; mutex-backed
-  `SharedList`/`SharedMap` for threaded builds.
+  `SharedList` / `SharedMap` / `SharedQueue` + blocking `Channel` for threaded
+  builds.
 - JSON parse/serialize, CSV encode/decode, and fixed-width tables.
 - File IO and stdin; time and a seeded PRNG; `hash(x)`; `Encoding`,
   `Log`, and `Auth` (basic, cookies, JWT) helpers.
@@ -58,8 +59,9 @@ standard library support, and what is still on the way.
 - Installers and packaging for Windows (x64) and Linux (x86_64), including
   Scoop.
 - Optional threaded builds (`--threads N`) with mutex-backed shared
-  collections; mutable globals and mutable closure captures are rejected at
-  compile time. Single-threaded hot-swap of actor modules (`--hot-swap`).
+  collections; `SharedList` / `SharedMap` / `SharedQueue`, `Channel`, condvars;
+  mutable globals and mutable closure captures rejected at compile time.
+  Single-threaded hot-swap of actor modules (`--hot-swap`).
 - Threaded HTTP serving is available via `serve_threaded` (MT8); `serve`
   remains single-threaded for minimal setups.
 
@@ -70,6 +72,9 @@ standard library support, and what is still on the way.
 - True in-place code replacement for hot-swap (currently state migration only)
   and richer `export fn` marshaling (e.g. `Str`) for swappable modules.
 - Stdlib depth: JSON pretty-printing, richer string/formatting helpers, and
-  a SQLite driver implementing the db traits.
-- HTTP client maturity: cookies, multipart, and streaming request/response
-  bodies are still pending.
+  a SQLite driver implementing `DbDriver` / `DbConn` / `DbRows`. (SQLite **FFI**
+  example + vendored amalgamation + `examples/ffi` already exist; no
+  `stdlib/sqlite.aegis` driver yet.)
+- HTTP client streaming request/response bodies. (Cookies, multipart, redirects,
+  chunked, timeouts, retries, proxy already shipped; HTTP client maturity
+  `[x]`.)

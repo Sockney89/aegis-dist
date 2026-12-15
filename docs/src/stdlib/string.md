@@ -131,9 +131,47 @@ w.replace("o", "0")       // "hell0 w0rld"
 "7".is_digit()            // true
 ```
 
-These are ordinary Aegis methods built from char indexing and `+`. There is
-still no source-level substring primitive, so `substring` concatenates one
-character at a time.
+These methods are either compiler builtins over the string runtime
+(`index_of`, `substring`, `replace`) or ordinary Aegis code built from char
+indexing and `+` (`is_digit`, `is_alpha`, `is_space`, `pad_left`,
+`pad_right`). `substring`, `trim` and `split` are zero-copy: the result
+borrows the source string's bytes instead of copying them (a performance
+detail — the values behave like any other immutable `Str`).
+
+### Unicode (UTF-8)
+
+`length()`, `s[i]` and `loop c in s` remain **byte**-based (see the notes
+below); these five methods operate on code points instead:
+
+| Method | Returns | Notes |
+| --- | --- | --- |
+| `char_count()` | `Int` | number of code points; each invalid byte counts as one |
+| `char_at(i)` | `Str` | the i-th code point (1-4 bytes); out of range yields `""` |
+| `byte_index_of_char(ch)` | `Int` | byte offset of `ch`'s first code point, matched only at code-point boundaries; `-1` when absent (`-1` for an empty `ch`) |
+| `to_lower_utf8()` | `Str` | Unicode simple lowercase mapping |
+| `to_upper_utf8()` | `Str` | Unicode simple uppercase mapping |
+
+```aegis
+"héllo".char_count()             // 5  (length() == 6)
+"héllo".char_at(1)               // "é"
+"日本語".byte_index_of_char("本")    // 3
+"ÄÖÜ".to_lower_utf8()            // "äöü"
+"ПРИВЕТ".to_lower_utf8()         // "привет"
+```
+
+Notes:
+
+- **Simple case mapping** (Unicode 16.0.0 tables): per-code-point only, so
+  there are no contextual or full foldings — `"Σ".to_lower_utf8()` is `"σ"`
+  in every position (never final sigma `ς`) and `"ß".to_upper_utf8()` stays
+  `"ß"` (never `SS`). ASCII output is identical to `to_lower()` /
+  `to_upper()`.
+- **Invalid UTF-8 bytes pass through unchanged** during case mapping and
+  count as one character each — strings remain arbitrary byte sequences,
+  so ill-formed input never throws.
+- `byte_index_of_char` scans at code-point boundaries, so a continuation
+  byte that merely resembles part of `ch` inside another character never
+  matches (unlike `index_of`, which is a raw byte search).
 
 ## Map operations
 

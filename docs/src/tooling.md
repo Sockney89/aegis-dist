@@ -114,13 +114,54 @@ is served as `aegis://docs/<page>` and `aegis://stdlib/<module>`, plus
 
 ## Hot-swap (experimental)
 
-`Module` and `actor_hot_swap` provide *state migration*, not in-place code
-replacement: a new module is loaded, its migrate entry point runs on the
-actor's current state, and the module is then unloaded. Event handlers stay
-compiled into the host program, and `export fn` is scalar-only (no `Str`), so
-formatting logic cannot live in a swappable module. On Windows, build
-replacement modules under versioned filenames (`module_v2.dll`) because a
-loaded DLL cannot be overwritten.
+`Module.actor_hot_swap` provides *state migration*, not in-place code
+replacement. `actor_id(actor)` returns an actor's i64 routing id.
+
+```aegis
+let m = Module { }
+let swapped = m.actor_hot_swap(actor_id(actor), "module_v2.dll")
+```
+
+The replacement module (`--emit-dylib`) exposes scalar-only `export fn`
+version, init, and migrate hooks. If the replacement version is `0` or differs
+from the current version, migration runs; matching nonzero versions preserve
+state. Versions are monotonic: downgrades are rejected and authenticated
+modules may not claim version `0`.
+
+**Module signing.** A module can be authenticated with a `<module>.sig` file
+containing one line, e.g.
+`aegis-sig-v1 alg=hmac-sha256 keyid=dev1 sig=<hex>` or
+`aegis-sig-v1 alg=ecdsa-p256-sha256 keyid=release sig=<hex>`. The host owns the
+keys: point `AEGIS_TRUSTED_KEYS` at a key-ring file with
+`hmac-sha256 <keyid> <hex key>` / `ecdsa-p256-sha256 <keyid> <hex public point>`
+lines. A legacy bare-checksum `.sig` is integrity-only and is never treated as
+authenticity. With a key ring configured, hot-swap requires a valid signature;
+`AEGIS_ALLOW_UNSIGNED_MODULES=1` explicitly permits unsigned modules (but never
+a present-but-invalid signature). Without a key ring, unsigned modules are
+allowed with a warning unless `AEGIS_REQUIRE_SIGNED_MODULES=1`.
+`Module.verify(path)` succeeds only for a valid signature. Signatures prove
+origin, not sandboxing - a verified module is native code running in-process.
+
+On failure the actor keeps its instance, version, loaded module and event
+dispatch, and the replacement is unloaded; on success the previous module is
+unloaded. `actor_hot_swap` returns `0` on success, `-2` verification/policy,
+`-3` load, `-4` init, `-5` migration, `-6` version rejection, and `-1` for an
+invalid actor, a threaded build, or a reentrant swap.
+
+Hot-swap is **single-threaded only**; `Module.actor_hot_swap` rejects
+multi-threaded builds. Event handlers stay compiled into the host; no in-place
+handler-code replacement. `export fn` is scalar-only, so formatting logic
+cannot live in a swappable module. On Windows, build replacement modules under
+versioned filenames (`module_v2.dll`) because a loaded DLL cannot be
+overwritten. On Unix, versioned `module_v2.so` names are recommended.
+
+When `AEGIS_WORKSPACE` is set, swap attempts are appended to
+`.aegis/swap_audit.log` (actor, path, versions, digest, result, reason).
+
+The compiler `--hot-swap` flag checks this build mode but does not replace
+`Module.actor_hot_swap`; it rejects `--threads N>1`. The `aegis-daemon`
+`hot_swap` verb returns emitted object info; it does **not** call
+`actor_hot_swap`.
 
 ## Stripping symbols
 

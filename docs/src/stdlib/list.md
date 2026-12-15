@@ -27,10 +27,11 @@ value (`{ i64 len, ptr handle }`) stays small; the handle owns the storage.
 `pop()` on an immutable list is a compile error:
 `pop requires mutable list 'xs'`.
 
-`dedupe()` compares elements by slot, so it removes duplicate `Int`/`Bool`/
-`Handle` values by value and `String` elements by identity (two distinct but
-equal strings are both kept). It returns a fresh list and leaves the receiver
-untouched.
+`dedupe()` removes duplicates while keeping the first occurrence:
+`Int`/`Bool`/`Handle` elements compare by value and `String` elements
+compare **by content** (two distinct but equal strings collapse to one).
+It runs in average O(n) via a hash-set, returns a fresh list, and leaves
+the receiver untouched.
 
 ## Composite receivers
 

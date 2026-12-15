@@ -18,6 +18,14 @@ on DomainEvent.Action(payload) {
 The runtime event loop dispatches emitted events to `on` handlers; emit/on
 round-trips are exercised by the test suite.
 
+## Async I/O
+
+I/O readiness can drive work through `io_watch` (see `stdlib/net.md`): a
+watched socket's retained closure runs when it becomes ready and may `emit`
+events into the actor loop. These callbacks are not event handlers - they run
+on the main thread with no current event, so `event_arg`/`event_id` are not
+meaningful there; capture needed data through the closure.
+
 ## Native state machines
 
 `state` declares a set of named variants; an `impl` can be pinned to a state

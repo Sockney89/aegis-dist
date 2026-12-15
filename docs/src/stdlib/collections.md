@@ -94,7 +94,7 @@ q.pop()            // 5 (FIFO order)
 
 A double-ended queue implemented as two grow-only `List` stacks: `front` holds
 its elements reversed (live element at the end) and `back` holds them in order.
-`push`/`pop` at either end are amortized O(1) â€” when one side empties, the other
+`push`/`pop` at either end are amortized O(1) — when one side empties, the other
 is reversed into it (`List.reverse()` is a native builtin). `peek` never mutates:
 it reads the far element of whichever side is populated. All four end operations
 are guarded by `requires !self.is_empty()`.
@@ -156,19 +156,33 @@ result to a name before calling further methods on it.
 
 ## Shared collections (threaded builds)
 
-`stdlib/shared.aegis` wraps `List[Int]` and `Map[Str, Int]` in a mutex for use
-with `--threads N`. The public methods lock and unlock internally; callers do
-not manually bracket `push`, `len`, `insert`, or `get_or`.
+`stdlib/shared.aegis` provides generic, mutex-protected (and condition-variable-
+backed) collections for use with `--threads N`. The public methods lock and
+unlock internally.
 
 ```aegis
-struct SharedList { mut items: List[Int], mut lock: Handle[Mutex] }
-struct SharedMap  { mut items: Map[Str, Int], mut lock: Handle[Mutex] }
+struct SharedList[T]   { mut items: List[T], mut lock: Handle[Mutex] }
+struct SharedMap[K, V] { mut items: Map[K, V], mut lock: Handle[Mutex] }
+struct SharedQueue[T]  { mut items: List[T], mut closed: List[Int], mut head: Int, mut lock: Handle[Mutex], mut cond: Handle[Cond] }
 ```
 
 | Type | Methods |
 | --- | --- |
-| `SharedList` | `new()`, `push(v)`, `len()`, `free()` |
-| `SharedMap` | `new()`, `insert(k, v)`, `get_or(k, d)`, `free()` |
+| `SharedList[T]` | `push(v)`, `pop() -> Option[T]`, `get(i) -> Option[T]`, `len()`, `free()` |
+| `SharedMap[K, V]` | `insert(k, v)`, `get_or(k, d)`, `get(k) -> Option[V]`, `contains(k)`, `len()`, `remove(k)`, `free()` |
+| `SharedQueue[T]` | `enqueue(v)`, `try_dequeue() -> Option[T]`, `dequeue() -> Option[T]` (blocking), `close()`, `len()`, `free()` |
+
+`SharedQueue.dequeue()` blocks until an item is available or the queue is
+closed. The key type `K` of `SharedMap` follows the plain map rules
+(`Int`, `Bool`, or `String`); `SharedList`/`SharedQueue` are generic over
+their element type. Construction is a struct literal with fresh handles;
+`get`/`pop`/`dequeue` return `none` for missing/empty reads.
+
+In threaded builds (`--threads N`) a closure **may capture these wrappers
+mutably** - their methods lock internally (plain mutable state stays
+rejected). Captures are by value: the copied struct shares the same
+underlying list/map and mutex, so keep to the single-consumer discipline
+for `pop`/`dequeue` (the `head` counter lives per binding).
 
 In single-threaded builds the mutex is uncontended overhead; the wrappers are
 only useful when `--threads N` is passed.
@@ -187,7 +201,7 @@ An arity mismatch (`impl Stack[Int, String]`) is a compile error.
 
 JSON pretty-printing and a richer string formatter are still on the way.
 Struct-keyed maps are deliberately out of scope: structs are mutable, so a
-mutated key would invalidate its hash slot â€” encode composite keys as a
+mutated key would invalidate its hash slot — encode composite keys as a
 `String` instead. See [Roadmap](../roadmap.md).
 
 

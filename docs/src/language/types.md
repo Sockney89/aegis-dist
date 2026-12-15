@@ -20,6 +20,26 @@ Primitives are single-slot machine values on the stack.
 `String` and `Str` name the same type; both spellings are accepted in type
 annotations (`List[Str]` and `List[String]` are identical).
 
+## Checked accessors
+
+Indexing is checked but fatal: `xs[i]` and `m[k]` abort with a runtime fault
+when out of bounds or missing. Use the non-aborting accessors when the index or
+key may be absent:
+
+| Accessor | Returns |
+| --- | --- |
+| `List[T].get(i)` | `Option[T]` |
+| `Map[K, V].get(k)` | `Option[V]` |
+| `Stack.peek_opt()` / `Queue.peek_opt()` | `Option[T]` |
+| `Deque.peek_front_opt()` / `peek_back_opt()` | `Option[T]` |
+| `Heap.peek_opt()` | `Option[Int]` |
+| `SharedList.get(i)` / `SharedMap.get(k)` | `Option[T]` / `Option[V]` |
+| `SharedQueue.try_dequeue()` / `Channel.try_recv()` | `Option[T]` |
+
+A fault (`AEGIS FAULT [kind] ...`) terminates the process; division by zero,
+missing map keys via indexing, out-of-bounds indexes, null handles, and failed
+contracts all report through it.
+
 ## Opaque handles
 
 `Handle[Tag]` is a C pointer that Aegis can hold and pass but never look
@@ -116,9 +136,12 @@ let err = sqlite3_errmsg(db)               // NULL from C reads back as ""
 A NULL C string reads back as the empty string, so a getter that returns NULL
 when there is nothing to say composes (`if err == "" { ... }`) instead of
 crashing the string machinery. On the way out nothing changes: `Str` params
-still cross without a copy, because Aegis strings are already NUL-terminated
-buffers. When a callee may *retain* the pointer past the call or write into the
-buffer, make the C side an owned copy and keep that instead.
+still cross without a copy in the common case — the compiler hands C a
+NUL-terminated pointer into the Aegis string (a borrowed view for owned
+strings, a one-off snapshot for an interior slice such as `substring`),
+and Aegis strings live for the whole program, so the pointer stays valid
+even if the callee keeps it. When a callee may *write into* the buffer,
+make the C side an owned copy and keep that instead.
 
 ## Function-pointer callbacks
 

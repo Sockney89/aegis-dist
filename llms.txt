@@ -42,6 +42,7 @@ aegis://llms-full.txt.
 - [stdlib/auth.md](stdlib/auth.md): Basic auth and cookie helpers
 - [stdlib/net.md](stdlib/net.md): Blocking TCP: init/listen/accept/connect/recv/send, hostname DNS resolution
 - [stdlib/http.md](stdlib/http.md): Minimal HTTP/1.1 server: Request/Response, serve_on + serve accept loop, plain-code routing
+- [stdlib/ws.md](stdlib/ws.md): WebSocket client + framing helpers, SSE helpers
 - [stdlib/strbuf.md](stdlib/strbuf.md): StrBuf string builder
 - [stdlib/path.md](stdlib/path.md): Path & filesystem helpers
 - [stdlib/cli.md](stdlib/cli.md): CLI argument parsing

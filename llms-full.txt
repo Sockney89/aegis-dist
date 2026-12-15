@@ -13,16 +13,24 @@ both humans and models can hold the entire language in one context window.
 
 - **Stack-by-default memory.** The compiler allocates on the stack and only
   introduces automatic reference counting (ARC) where data provably escapes
-  the current frame. No `Box`/`Rc` spellings: escape is inferred.
+  the current frame. No `Box`/`Rc` spellings: escape is inferred. Container
+  references are retained/released correctly at scope end for ordinary
+  bindings; **strings are immutable + never reclaimed; boxed structs/enums are
+  intentionally not deep-freed**; some expression-temporary + nested-container
+  reclamation gaps are known.
 - **Errors are values.** There is no `try`/`catch`/`throw`. Functions return
   `Result[T, E]`; the compiler rejects code that ignores an unhandled
-  `Result` or `Option`.
+  `Result` or `Option`. (`Option[T]`; `ok`/`err`/`some`/`none`; `?`. `null`
+  only for opaque `Handle[T]`.)
 - **Design by contract.** `requires` / `ensures` / `old(...)` annotate the
   edges of every function and check them at runtime; the state machine support
   turns "which state is this domain object in" into a compile-checked fact.
-- **Concurrency as actors.** No mutexes. Structs communicate via `emit` events
-  and `on` handlers. Values are never silently shared between execution
-  contexts.
+- **Concurrency as actors + opt-in shared state.** No source-level mutexes;
+  structs communicate via `emit` events + `on` handlers; no values are silently
+  shared. Builds are single-threaded + deterministic by default. Opt-in
+  `--threads`, `thread_spawn`, mutex-backed `SharedList` / `SharedMap` /
+  `SharedQueue`, `Channel`, condvars, `serve_threaded`; shared mutation
+  opt-in; plain containers are not automatically thread-safe.
 - **Composition, not inheritance.** Data lives in `struct`, behavior in
   `impl`. No `class`, no `extends`.
 
@@ -622,6 +630,26 @@ Primitives are single-slot machine values on the stack.
 `String` and `Str` name the same type; both spellings are accepted in type
 annotations (`List[Str]` and `List[String]` are identical).
 
+## Checked accessors
+
+Indexing is checked but fatal: `xs[i]` and `m[k]` abort with a runtime fault
+when out of bounds or missing. Use the non-aborting accessors when the index or
+key may be absent:
+
+| Accessor | Returns |
+| --- | --- |
+| `List[T].get(i)` | `Option[T]` |
+| `Map[K, V].get(k)` | `Option[V]` |
+| `Stack.peek_opt()` / `Queue.peek_opt()` | `Option[T]` |
+| `Deque.peek_front_opt()` / `peek_back_opt()` | `Option[T]` |
+| `Heap.peek_opt()` | `Option[Int]` |
+| `SharedList.get(i)` / `SharedMap.get(k)` | `Option[T]` / `Option[V]` |
+| `SharedQueue.try_dequeue()` / `Channel.try_recv()` | `Option[T]` |
+
+A fault (`AEGIS FAULT [kind] ...`) terminates the process; division by zero,
+missing map keys via indexing, out-of-bounds indexes, null handles, and failed
+contracts all report through it.
+
 ## Opaque handles
 
 `Handle[Tag]` is a C pointer that Aegis can hold and pass but never look
@@ -718,9 +746,12 @@ let err = sqlite3_errmsg(db)               // NULL from C reads back as ""
 A NULL C string reads back as the empty string, so a getter that returns NULL
 when there is nothing to say composes (`if err == "" { ... }`) instead of
 crashing the string machinery. On the way out nothing changes: `Str` params
-still cross without a copy, because Aegis strings are already NUL-terminated
-buffers. When a callee may *retain* the pointer past the call or write into the
-buffer, make the C side an owned copy and keep that instead.
+still cross without a copy in the common case — the compiler hands C a
+NUL-terminated pointer into the Aegis string (a borrowed view for owned
+strings, a one-off snapshot for an interior slice such as `substring`),
+and Aegis strings live for the whole program, so the pointer stays valid
+even if the callee keeps it. When a callee may *write into* the buffer,
+make the C side an owned copy and keep that instead.
 
 ## Function-pointer callbacks
 
@@ -1180,8 +1211,13 @@ postcondition. The compiler carries them into the generated binary, which checks
 them at runtime. A violated contract aborts with a diagnostic such as:
 
 ```
-AEGIS ASSERT FAILED: BankAccount.deposit: requires failed
+AEGIS FAULT [contract] BankAccount.deposit: requires failed at 15:5
 ```
+
+The report names the method, which contract failed, and the source line/column.
+Fatal runtime errors (bounds, missing keys, division by zero) use the same
+`AEGIS FAULT [kind]` format; a process crash that escapes them is reported by
+the crash handler with a backtrace instead of dying silently.
 
 ```aegis
 impl BankAccount {
@@ -1226,6 +1262,14 @@ on DomainEvent.Action(payload) {
 
 The runtime event loop dispatches emitted events to `on` handlers; emit/on
 round-trips are exercised by the test suite.
+
+## Async I/O
+
+I/O readiness can drive work through `io_watch` (see `stdlib/net.md`): a
+watched socket's retained closure runs when it becomes ready and may `emit`
+events into the actor loop. These callbacks are not event handlers - they run
+on the main thread with no current event, so `event_arg`/`event_id` are not
+meaningful there; capture needed data through the closure.
 
 ## Native state machines
 
@@ -1371,7 +1415,7 @@ operation has no source-level expression:
 | `Float` | `ceil()` | `Float` | smallest integer `>= self` |
 | `Float` | `trunc()` | `Float` | round toward zero |
 | `Float` | `round()` | `Float` | nearest integer, halves away from zero |
-| `Float` | `sqrt()` | `Float` | |
+| `Float` | `sqrt()` | `Float` | square root; a negative input returns NaN (all comparisons on NaN are false — guard with `x >= 0.0` or a `requires` clause) |
 | `Float` | `pow(e)` | `Float` | `self` raised to `e`; `e` must be a `Float` |
 | `Float` | `sin()` / `cos()` / `tan()` | `Float` | argument in radians |
 | `Float` | `log()` / `log10()` / `exp()` | `Float` | natural / base-10 / `e^x` |
@@ -1389,8 +1433,8 @@ let h = 42.pad(5)         // "00042"
 ```
 
 `format`/`pad` produce text; use them where a value must be printed with
-fixed decimals or zero-padded width (interpolation format specifiers â€”
-`"{x:.2f}"`, `"{i:05d}"` â€” cover the same need inline).
+fixed decimals or zero-padded width (interpolation format specifiers —
+`"{x:.2f}"`, `"{i:05d}"` — cover the same need inline).
 
 Argument types are checked like any other method, so `(2.0).pow(3)` (an `Int`
 exponent) is rejected with `pow exponent must be a Float, got Int`. Use
@@ -1573,9 +1617,47 @@ w.replace("o", "0")       // "hell0 w0rld"
 "7".is_digit()            // true
 ```
 
-These are ordinary Aegis methods built from char indexing and `+`. There is
-still no source-level substring primitive, so `substring` concatenates one
-character at a time.
+These methods are either compiler builtins over the string runtime
+(`index_of`, `substring`, `replace`) or ordinary Aegis code built from char
+indexing and `+` (`is_digit`, `is_alpha`, `is_space`, `pad_left`,
+`pad_right`). `substring`, `trim` and `split` are zero-copy: the result
+borrows the source string's bytes instead of copying them (a performance
+detail — the values behave like any other immutable `Str`).
+
+### Unicode (UTF-8)
+
+`length()`, `s[i]` and `loop c in s` remain **byte**-based (see the notes
+below); these five methods operate on code points instead:
+
+| Method | Returns | Notes |
+| --- | --- | --- |
+| `char_count()` | `Int` | number of code points; each invalid byte counts as one |
+| `char_at(i)` | `Str` | the i-th code point (1-4 bytes); out of range yields `""` |
+| `byte_index_of_char(ch)` | `Int` | byte offset of `ch`'s first code point, matched only at code-point boundaries; `-1` when absent (`-1` for an empty `ch`) |
+| `to_lower_utf8()` | `Str` | Unicode simple lowercase mapping |
+| `to_upper_utf8()` | `Str` | Unicode simple uppercase mapping |
+
+```aegis
+"héllo".char_count()             // 5  (length() == 6)
+"héllo".char_at(1)               // "é"
+"日本語".byte_index_of_char("本")    // 3
+"ÄÖÜ".to_lower_utf8()            // "äöü"
+"ПРИВЕТ".to_lower_utf8()         // "привет"
+```
+
+Notes:
+
+- **Simple case mapping** (Unicode 16.0.0 tables): per-code-point only, so
+  there are no contextual or full foldings — `"Σ".to_lower_utf8()` is `"σ"`
+  in every position (never final sigma `ς`) and `"ß".to_upper_utf8()` stays
+  `"ß"` (never `SS`). ASCII output is identical to `to_lower()` /
+  `to_upper()`.
+- **Invalid UTF-8 bytes pass through unchanged** during case mapping and
+  count as one character each — strings remain arbitrary byte sequences,
+  so ill-formed input never throws.
+- `byte_index_of_char` scans at code-point boundaries, so a continuation
+  byte that merely resembles part of `ch` inside another character never
+  matches (unlike `index_of`, which is a raw byte search).
 
 ## Map operations
 
@@ -1627,10 +1709,11 @@ value (`{ i64 len, ptr handle }`) stays small; the handle owns the storage.
 `pop()` on an immutable list is a compile error:
 `pop requires mutable list 'xs'`.
 
-`dedupe()` compares elements by slot, so it removes duplicate `Int`/`Bool`/
-`Handle` values by value and `String` elements by identity (two distinct but
-equal strings are both kept). It returns a fresh list and leaves the receiver
-untouched.
+`dedupe()` removes duplicates while keeping the first occurrence:
+`Int`/`Bool`/`Handle` elements compare by value and `String` elements
+compare **by content** (two distinct but equal strings collapse to one).
+It runs in average O(n) via a hash-set, returns a fresh list, and leaves
+the receiver untouched.
 
 ## Composite receivers
 
@@ -1749,7 +1832,7 @@ q.pop()            // 5 (FIFO order)
 
 A double-ended queue implemented as two grow-only `List` stacks: `front` holds
 its elements reversed (live element at the end) and `back` holds them in order.
-`push`/`pop` at either end are amortized O(1) â€” when one side empties, the other
+`push`/`pop` at either end are amortized O(1) — when one side empties, the other
 is reversed into it (`List.reverse()` is a native builtin). `peek` never mutates:
 it reads the far element of whichever side is populated. All four end operations
 are guarded by `requires !self.is_empty()`.
@@ -1811,19 +1894,33 @@ result to a name before calling further methods on it.
 
 ## Shared collections (threaded builds)
 
-`stdlib/shared.aegis` wraps `List[Int]` and `Map[Str, Int]` in a mutex for use
-with `--threads N`. The public methods lock and unlock internally; callers do
-not manually bracket `push`, `len`, `insert`, or `get_or`.
+`stdlib/shared.aegis` provides generic, mutex-protected (and condition-variable-
+backed) collections for use with `--threads N`. The public methods lock and
+unlock internally.
 
 ```aegis
-struct SharedList { mut items: List[Int], mut lock: Handle[Mutex] }
-struct SharedMap  { mut items: Map[Str, Int], mut lock: Handle[Mutex] }
+struct SharedList[T]   { mut items: List[T], mut lock: Handle[Mutex] }
+struct SharedMap[K, V] { mut items: Map[K, V], mut lock: Handle[Mutex] }
+struct SharedQueue[T]  { mut items: List[T], mut closed: List[Int], mut head: Int, mut lock: Handle[Mutex], mut cond: Handle[Cond] }
 ```
 
 | Type | Methods |
 | --- | --- |
-| `SharedList` | `new()`, `push(v)`, `len()`, `free()` |
-| `SharedMap` | `new()`, `insert(k, v)`, `get_or(k, d)`, `free()` |
+| `SharedList[T]` | `push(v)`, `pop() -> Option[T]`, `get(i) -> Option[T]`, `len()`, `free()` |
+| `SharedMap[K, V]` | `insert(k, v)`, `get_or(k, d)`, `get(k) -> Option[V]`, `contains(k)`, `len()`, `remove(k)`, `free()` |
+| `SharedQueue[T]` | `enqueue(v)`, `try_dequeue() -> Option[T]`, `dequeue() -> Option[T]` (blocking), `close()`, `len()`, `free()` |
+
+`SharedQueue.dequeue()` blocks until an item is available or the queue is
+closed. The key type `K` of `SharedMap` follows the plain map rules
+(`Int`, `Bool`, or `String`); `SharedList`/`SharedQueue` are generic over
+their element type. Construction is a struct literal with fresh handles;
+`get`/`pop`/`dequeue` return `none` for missing/empty reads.
+
+In threaded builds (`--threads N`) a closure **may capture these wrappers
+mutably** - their methods lock internally (plain mutable state stays
+rejected). Captures are by value: the copied struct shares the same
+underlying list/map and mutex, so keep to the single-consumer discipline
+for `pop`/`dequeue` (the `head` counter lives per binding).
 
 In single-threaded builds the mutex is uncontended overhead; the wrappers are
 only useful when `--threads N` is passed.
@@ -1842,7 +1939,7 @@ An arity mismatch (`impl Stack[Int, String]`) is a compile error.
 
 JSON pretty-printing and a richer string formatter are still on the way.
 Struct-keyed maps are deliberately out of scope: structs are mutable, so a
-mutated key would invalidate its hash slot â€” encode composite keys as a
+mutated key would invalidate its hash slot — encode composite keys as a
 `String` instead. See [Roadmap](../roadmap.md).
 
 
@@ -2185,6 +2282,20 @@ A `match` on a `Result` binds its payload by reference, so a bound `String`
 supports the full string surface. The test suite verifies these behaviors
 against scratch files and directories, including the `err` path on a missing
 file.
+## Async I/O reactor builtins
+
+These are compiler builtins (no module import) that integrate with the runtime
+event loop:
+
+| Function | Returns | Notes |
+| --- | --- | --- |
+| `io_watch(handle, events, closure)` | `Int` | register readiness interest; `events` uses the poll bitmask (1 = readable, 2 = writable, 4 = error/hup); closure is retained until unwatch/close; 0 on success |
+| `io_unwatch(handle)` | `Empty` | remove interest and release the retained closure |
+
+`Net.watch_conn` / `watch_listener` / `watch_udp` (in `net.aegis`) are thin
+wrappers over `io_watch` typed for each handle kind. See `net.md` for the
+async pattern and exit semantics.
+
 Compiler builtins (layer 1) need no file. Seed-module methods (for example
 `String.replace`) are available automatically because the compiler preloads
 
@@ -2671,15 +2782,133 @@ net.udp_close(s)
 
 `UdpPacket` has fields `data: Str`, `host: Str`, `port: Int`. Polling uses the
 same event bitmask as TCP (`1` = readable, `2` = writable).
+## Async I/O (reactor)
+
+Aegis has no `async`/`await`. Concurrency is the actor/event model, and I/O
+integrates into the same runtime event loop through a **main-thread reactor**:
+a socket is *watched* for readiness, and a retained closure runs when it becomes
+ready. The closure captures whatever state it needs (including `Net` and the
+handle) and may `emit` events into the actor loop.
+
+```aegis
+let net = Net {}
+net.init()
+let l = net.listen("127.0.0.1", 0)
+net.listener_set_nonblocking(l, true)
+let port = net.port(l)
+
+net.watch_listener(l, 1, | | {
+    let c = net.accept(l)
+    if c != null {
+        net.set_nonblocking(c, true)
+        let raw = net.recv(c, 4096)
+        net.send(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        net.close_conn(c)
+    }
+    net.unwatch_listener(l)
+    println("async io OK")
+})
+```
+
+| Method | Returns | Notes |
+| --- | --- | --- |
+| `watch_conn(conn, events, handler)` | `Int` | register a connection; 0 on success |
+| `unwatch_conn(conn)` | | remove interest |
+| `watch_listener(l, events, handler)` | `Int` | register a listener |
+| `unwatch_listener(l)` | | remove interest |
+| `watch_udp(sock, events, handler)` | `Int` | register a UDP socket |
+| `unwatch_udp(sock)` | | remove interest |
+
+`events` uses the same bitmask as `poll`: `1` = readable, `2` = writable,
+`4` = error/hup. `io_watch` / `io_unwatch` are the underlying builtins and
+accept any handle kind.
+
+### Contract and pitfalls
+
+- **Callbacks must be non-blocking.** A blocking `recv`/`accept` stalls the
+  whole reactor. Put the socket in non-blocking mode (`set_nonblocking`) and
+  drain in a loop until `recv` returns `""`.
+- **Level-triggered readiness.** A ready socket stays ready until drained, so a
+  writable socket whose buffer always has space will re-fire every iteration.
+  Watch for writability only while there is pending output, and unwatch once
+  drained.
+- **Callbacks are not event handlers.** They run on the main thread with no
+  current event, so `event_arg` / `event_id` are not meaningful; capture
+  needed data through the closure.
+- **Exit semantics.** The program (and the event loop) exits only when the
+  watch set is empty **and** there are no queued events, timers, or in-flight
+  handlers. A long-lived server therefore runs until the process is killed;
+  one-shot tests must call the matching `unwatch_*`. Forgetting to unwatch is
+  the most common cause of a hang.
+- **Env lifetime.** The closure environment is retained on watch and released
+  on unwatch or on socket close, so captures (including containers) stay alive
+  for the lifetime of the watch.
+- **TLS.** Watched TLS connections poll through the same readiness path; the
+  TLS pending-data case is handled inside `poll`.
+
+## IPv6
+
+TCP listeners and connections now accept IPv6 hosts (`"::1"`, `"::"`, or any
+IPv6 literal). Numeric IPv6 addresses are detected via `inet_pton`; hostnames
+are resolved with `getaddrinfo` over both `AF_INET` and `AF_INET6`.
+
+```aegis
+let l = net.listen("::1", 0)
+let port = net.port(l)
+let conn = net.connect("::1", port)
+```
+
+`net.listen("::", 0)` binds a dual-stack listener on platforms that allow it.
+
+## DNS resolution
+
+`net.dns_resolve(host)` returns the first resolved address as a string
+(IPv4 preferred, then IPv6). Numeric addresses pass through unchanged.
+
+```aegis
+let ip = net.dns_resolve("localhost")   // "127.0.0.1" or "::1"
+```
+
+Asynchronous resolution can be done with `thread_spawn` wrapping
+`dns_resolve` for non-blocking use with the reactor.
+
+## Connect timeout
+
+`net.connect_timeout(host, port, timeout_ms)` dials with a bounded timeout
+instead of the OS default.
+
+## Connection pooling
+
+A `Pool` reuses idle connections per host/port with an idle timeout:
+
+```aegis
+let pool = Pool {}
+let p = pool.new(4, 5000)          // max 4 idle, 5s idle timeout
+let c = pool.acquire(p, host, port)
+net.send(c, "GET / HTTP/1.1\r\n\r\n")
+let resp = net.recv(c, 4096)
+pool.release_host(p, c, host, port)  // return to pool
+println("idle=" + str(pool.size(p)))
+pool.close(p)
+```
+
+`release` (without host) stores the connection without host metadata (less
+useful for reuse); prefer `release_host`. Expired idle connections are closed
+automatically on acquire.
+
 
 
 # stdlib/http
 
 # HTTP
 
-A minimal HTTP/1.1 server built on `stdlib/net.aegis`. `serve` blocks in an
-accept loop and dispatches each connection to a `fn(Request) -> Response`
-handler, so routing is ordinary Aegis code (match on `req.path`).
+A minimal HTTP/1.1 server built on `stdlib/net.aegis`. `serve` starts a
+**supervised service**: the parent owns the listener, worker processes accept
+and dispatch each connection to a `fn(Request) -> Response` handler, and a
+crashed worker is restarted with backoff (exponential restart cap) while the
+other workers keep serving. `serve_inline` runs the single-process accept loop
+instead, and `serve_on` / `serve_one` stay inline for deterministic tests and
+embedding.
 
 ```aegis
 let http = Http {}
@@ -2692,7 +2921,7 @@ fn handler(self) -> fn(Request) -> Response {
         return h.respond_404()
     }
 }
-let rc = http.serve(8080, handler())
+let rc = http.serve(8080, handler())   // supervised by default
 ```
 
 | Type | Fields |
@@ -2709,7 +2938,11 @@ let rc = http.serve(8080, handler())
 | `respond_json(body)` | `Response` | status 200 with `Content-Type: application/json; charset=utf-8` |
 | `json_escape(s)` | `Str` | escape a string for safe inclusion in a JSON string literal |
 | `serve_on(net, listener, handler)` | `Int` | answer exactly one connection on a pre-bound listener, then release it |
-| `serve(port, handler)` | `Int` | listen on `127.0.0.1` and answer connections until the listener dies |
+| `serve(port, handler)` | `Int` | listen on `127.0.0.1` and run a supervised multi-process service (workers restart on fault) |
+| `serve_inline(port, handler)` | `Int` | single-process accept loop (old `serve` behavior) |
+| `Service.start(port, workers)` | `Int` | runtime supervisor entry: `0` parent, `1` worker, `2` inline fallback, `<0` bind failure |
+| `Service.port()` | `Int` | actual bound port (useful with port `0`) |
+| `Service.is_child()` | `Bool` | true in a re-exec'd worker (Windows), for skipping parent-only init |
 | `serve_on_tls(net, listener, handler)` | `Int` | TLS variant of `serve_on` (TLS is transparent to the handler) |
 | `serve_tls(port, cert_path, key_path, handler)` | `Int` | TLS server; POSIX takes a PEM chain + PEM key, Windows a PKCS#12 (`.pfx`) bundle |
 
@@ -2779,10 +3012,16 @@ Route patterns such as `"/contacts/{id}"` contain literal braces, but Aegis
 interpolates `{...}` inside string literals, so escape them: `"/contacts/\{id\}"`.
 `path_matches` and `match_path` (and `HttpRouter`) work on the escaped form.
 
-`serve`/`serve_tls` handle one connection to completion before the next
-`accept`. They suit a minimal API or a smoke test; production servers that
-need concurrency should run behind a separate process or a future threaded
-runtime.
+`serve` is supervised (process workers, restart on fault); `serve_inline` and
+`serve_on`/`serve_one` handle one connection to completion before the next
+`accept` and suit a minimal API or a smoke test. `serve_threaded` keeps a
+worker thread per connection for shared in-memory state. Supervised workers are
+isolated processes, so handler state is not shared between them: keep
+supervised handlers stateless or persist state externally. POSIX workers are
+forked (memory snapshot at fork); on Windows workers re-exec the executable, so
+application init before `serve` runs again in each worker (`Service.isChild()`
+lets code skip parent-only init). Supervision requires a single-threaded build
+(`--threads 1`); threaded builds fall back to the inline loop.
 
 ## Client helpers
 
@@ -2836,6 +3075,127 @@ state must use `SharedList`/`SharedMap` or actor state.
 - Http.static_file now sets Content-Type.
 - Http.static_file rejects paths containing `..` (returns 404).
 - Http.ws_send_binary(conn, data) - binary WebSocket frames.
+## Client maturity (cookies, redirects, multipart, chunked, timeouts, proxy)
+
+### Cookies
+
+`parse_set_cookie` / `parse_set_cookies` extract a `Map[Str, Str]` from a
+response's `Set-Cookie` header (attributes after `;` are ignored). `cookie_header`
+joins a jar into a `Cookie:` header value. `client_request_cookies` sends that
+header. Cookies are managed explicitly (no hidden jar state):
+
+```aegis
+let r1 = http.client_request("GET", host, port, "/cookie", "")
+let jar = http.parse_set_cookies(r1)
+let r2 = http.client_request_cookies("GET", host, port, "/cookie", "", jar)
+```
+
+### Redirects
+
+`client_follow(method, host, port, path, body, max)` follows up to `max`
+redirects with proper method/body rules: 301/302/303 switch to GET and drop the
+body; 307/308 preserve method and body. Relative `Location` values are resolved
+against the current URL. `client_get_follow`, `client_get_follow_n`,
+`client_follow_url` and `client_request_follow_url` are convenience wrappers.
+
+### Multipart form-data
+
+```aegis
+let mut fields: Map[Str, Str] = {}
+fields.insert("name", "alice")
+let body = http.multipart_body(fields)          // body text
+let ct   = http.multipart_content_type()       // Content-Type header value
+```
+
+Text fields only in v1 (binary file parts need byte arrays, see W6).
+
+### Chunked transfer encoding
+
+`encode_chunked(data)` wraps a body in chunked TE; `decode_chunked(raw)`
+decodes a chunked response. `read_request` auto-detects
+`Transfer-Encoding: chunked` and `exchange` decodes chunked responses, so
+`client_request` returns the decoded body.
+
+### Timeouts and retries
+
+- `client_request_timeout(method, host, port, path, body, timeout_ms)` sets
+  recv/send timeouts before the exchange.
+- `client_request_retry(method, host, port, path, body, attempts, delay_ms)`
+  retries on connect failure or empty response, sleeping `delay_ms` between
+  attempts.
+
+### Proxy
+
+`client_request_proxy(method, host, port, path, body, proxy_host, proxy_port)`
+sends an absolute URI to an HTTP proxy. HTTPS via CONNECT tunnel is deferred.
+
+### New helpers
+
+| Method | Returns | Notes |
+| --- | --- | --- |
+| `parse_set_cookie(value)` | `Map[Str, Str]` | parse one `Set-Cookie` value |
+| `parse_set_cookies(resp)` | `Map[Str, Str]` | from a response |
+| `cookie_header(jar)` | `Str` | join jar into a `Cookie:` value |
+| `client_request_cookies(..., jar)` | `Response` | send a cookie jar |
+| `client_request_timeout(..., timeout_ms)` | `Response` | recv/send timeout |
+| `client_request_retry(..., attempts, delay_ms)` | `Response` | retry on failure |
+| `client_request_proxy(..., proxy_host, proxy_port)` | `Response` | HTTP proxy |
+| `client_follow(method, host, port, path, body, max)` | `Response` | redirect-following request |
+| `client_get_follow_n(host, port, path, max)` | `Response` | GET with redirect limit |
+| `client_follow_url(url, max)` | `Response` | GET URL with redirects |
+| `client_request_follow_url(method, url, body, max)` | `Response` | any method, URL, redirects |
+| `multipart_boundary()` | `Str` | fixed boundary |
+| `multipart_body(fields)` | `Str` | multipart/form-data body |
+| `multipart_content_type()` | `Str` | matching Content-Type |
+| `encode_chunked(data)` | `Str` | chunked TE encoder |
+| `decode_chunked(raw)` | `Str` | chunked TE decoder |
+| `to_hex(n)` | `Str` | lowercase hex |
+| `serve_one(net, listener, handler)` | `Int` | handle one connection, keep listener open |
+
+
+# stdlib/ws
+
+# WebSocket
+
+WebSocket client and framing helpers built on `stdlib/net.aegis`. Server-side
+upgrade helpers live in `http.aegis` (`ws_is_upgrade`, `ws_accept`,
+`ws_upgrade_response`); this page covers the client side and rich receive.
+
+```aegis
+let ws = Ws {}
+let conn = ws.connect("127.0.0.1", 8080, "/")
+if conn == null { /* handshake failed */ }
+ws.send_text(conn, "hello")
+let reply = ws.recv_text(conn, 4096)
+ws.close(conn, 1000)
+```
+
+| Method | Returns | Notes |
+| --- | --- | --- |
+| `connect(host, port, path)` | `Handle[TcpConn]` | client handshake; `null` on failure |
+| `connect_tls(host, port, path, server_name, ca_path)` | `Handle[TcpConn]` | TLS WebSocket |
+| `send_text(conn, text)` | `Int` | masked client frame |
+| `send_binary(conn, data)` | `Int` | masked client frame |
+| `recv_text(conn, max)` | `Str` | text payload; `""` on close |
+| `recv_binary(conn, max)` | `Str` | binary payload |
+| `recv_frame(conn, max)` | `WsFrame` | payload + opcode + close_code |
+| `ping(conn, text)` | `Int` | send ping |
+| `pong(conn, text)` | `Int` | send pong |
+| `close(conn, code)` | `Int` | send close frame |
+| `close_code(conn)` | `Int` | last received close code |
+
+`WsFrame` has fields `payload: Str`, `opcode: Int` (0=text, 1=binary, 2=close,
+3=ping, 4=pong), `close_code: Int`.
+
+Client frames are masked automatically (RFC 6455). The runtime auto-responds to
+incoming pings with pongs during `recv_text`/`recv_frame`.
+
+## SSE helpers
+
+`Http.sse_headers()` returns a `Map[Str, Str]` with the SSE response headers,
+and `Http.sse_event(event, data)` / `Http.sse_format(event, data)` format a
+single event. `Http.sse_headers` sets `Content-Type: text/event-stream`,
+`Cache-Control: no-cache`, `Connection: keep-alive`.
 
 
 # stdlib/strbuf
@@ -3180,7 +3540,7 @@ and can be overridden with `--main X::y`. `main` may return `Int` (the exit
 code), nothing (exit 0), or `Result[Empty, E]`: `return ok` exits 0, and
 `return err(n)` exits with `n` when the error payload is an `Int` (any other
 payload exits 1), giving CLIs an explicit non-zero exit-code path with `?`
-propagation. There is no `args: List[String]` parameter Ã¢â‚¬â€ programs read
+propagation. There is no `args: List[String]` parameter — programs read
 `argc()` and `arg(i)`, where `arg(0)` is the program path and real arguments
 start at `arg(1)` (see [wordfreq CLI](examples.md) for a full argv-driven
 program).
@@ -3198,7 +3558,7 @@ aegis init --tool opencode    # also: claude, cursor, vscode, windsurf, codex, a
 
 Then restart the host. See [the `aegis` CLI](tooling.md) for the flags, the
 per-host config files, and the
-`create_session` Ã¢â€ â€™ `stream_source` Ã¢â€ â€™ `eos` Ã¢â€ â€™ `link_object` Ã¢â€ â€™ `run_object` loop.
+`create_session` → `stream_source` → `eos` → `link_object` → `run_object` loop.
 
 ## Standard library
 
@@ -3216,7 +3576,7 @@ The "stdlib" has two layers:
 Seed modules are **not auto-loaded**: to use their methods, list the module
 files among the compiler inputs, e.g.
 `compiler stdlib/mathstr.aegis app.aegis --emit-exe app.exe`. Compiler
-builtins (layer 1) need no file Ã¢â‚¬â€ they are always in scope.
+builtins (layer 1) need no file — they are always in scope.
 
 ### MCP resources (corpus discovery)
 
@@ -3342,13 +3702,54 @@ is served as `aegis://docs/<page>` and `aegis://stdlib/<module>`, plus
 
 ## Hot-swap (experimental)
 
-`Module` and `actor_hot_swap` provide *state migration*, not in-place code
-replacement: a new module is loaded, its migrate entry point runs on the
-actor's current state, and the module is then unloaded. Event handlers stay
-compiled into the host program, and `export fn` is scalar-only (no `Str`), so
-formatting logic cannot live in a swappable module. On Windows, build
-replacement modules under versioned filenames (`module_v2.dll`) because a
-loaded DLL cannot be overwritten.
+`Module.actor_hot_swap` provides *state migration*, not in-place code
+replacement. `actor_id(actor)` returns an actor's i64 routing id.
+
+```aegis
+let m = Module { }
+let swapped = m.actor_hot_swap(actor_id(actor), "module_v2.dll")
+```
+
+The replacement module (`--emit-dylib`) exposes scalar-only `export fn`
+version, init, and migrate hooks. If the replacement version is `0` or differs
+from the current version, migration runs; matching nonzero versions preserve
+state. Versions are monotonic: downgrades are rejected and authenticated
+modules may not claim version `0`.
+
+**Module signing.** A module can be authenticated with a `<module>.sig` file
+containing one line, e.g.
+`aegis-sig-v1 alg=hmac-sha256 keyid=dev1 sig=<hex>` or
+`aegis-sig-v1 alg=ecdsa-p256-sha256 keyid=release sig=<hex>`. The host owns the
+keys: point `AEGIS_TRUSTED_KEYS` at a key-ring file with
+`hmac-sha256 <keyid> <hex key>` / `ecdsa-p256-sha256 <keyid> <hex public point>`
+lines. A legacy bare-checksum `.sig` is integrity-only and is never treated as
+authenticity. With a key ring configured, hot-swap requires a valid signature;
+`AEGIS_ALLOW_UNSIGNED_MODULES=1` explicitly permits unsigned modules (but never
+a present-but-invalid signature). Without a key ring, unsigned modules are
+allowed with a warning unless `AEGIS_REQUIRE_SIGNED_MODULES=1`.
+`Module.verify(path)` succeeds only for a valid signature. Signatures prove
+origin, not sandboxing - a verified module is native code running in-process.
+
+On failure the actor keeps its instance, version, loaded module and event
+dispatch, and the replacement is unloaded; on success the previous module is
+unloaded. `actor_hot_swap` returns `0` on success, `-2` verification/policy,
+`-3` load, `-4` init, `-5` migration, `-6` version rejection, and `-1` for an
+invalid actor, a threaded build, or a reentrant swap.
+
+Hot-swap is **single-threaded only**; `Module.actor_hot_swap` rejects
+multi-threaded builds. Event handlers stay compiled into the host; no in-place
+handler-code replacement. `export fn` is scalar-only, so formatting logic
+cannot live in a swappable module. On Windows, build replacement modules under
+versioned filenames (`module_v2.dll`) because a loaded DLL cannot be
+overwritten. On Unix, versioned `module_v2.so` names are recommended.
+
+When `AEGIS_WORKSPACE` is set, swap attempts are appended to
+`.aegis/swap_audit.log` (actor, path, versions, digest, result, reason).
+
+The compiler `--hot-swap` flag checks this build mode but does not replace
+`Module.actor_hot_swap`; it rejects `--threads N>1`. The `aegis-daemon`
+`hot_swap` verb returns emitted object info; it does **not** call
+`actor_hot_swap`.
 
 ## Stripping symbols
 
@@ -3570,7 +3971,8 @@ standard library support, and what is still on the way.
 - Math and transcendental functions, string operations, and `List`/`Map`
   builtins; `ord`/`chr` and `sleep`.
 - In-Aegis collections: `Stack`, `Set`, `Queue`, and `Deque`; mutex-backed
-  `SharedList`/`SharedMap` for threaded builds.
+  `SharedList` / `SharedMap` / `SharedQueue` + blocking `Channel` for threaded
+  builds.
 - JSON parse/serialize, CSV encode/decode, and fixed-width tables.
 - File IO and stdin; time and a seeded PRNG; `hash(x)`; `Encoding`,
   `Log`, and `Auth` (basic, cookies, JWT) helpers.
@@ -3592,8 +3994,9 @@ standard library support, and what is still on the way.
 - Installers and packaging for Windows (x64) and Linux (x86_64), including
   Scoop.
 - Optional threaded builds (`--threads N`) with mutex-backed shared
-  collections; mutable globals and mutable closure captures are rejected at
-  compile time. Single-threaded hot-swap of actor modules (`--hot-swap`).
+  collections; `SharedList` / `SharedMap` / `SharedQueue`, `Channel`, condvars;
+  mutable globals and mutable closure captures rejected at compile time.
+  Single-threaded hot-swap of actor modules (`--hot-swap`).
 - Threaded HTTP serving is available via `serve_threaded` (MT8); `serve`
   remains single-threaded for minimal setups.
 
@@ -3604,7 +4007,10 @@ standard library support, and what is still on the way.
 - True in-place code replacement for hot-swap (currently state migration only)
   and richer `export fn` marshaling (e.g. `Str`) for swappable modules.
 - Stdlib depth: JSON pretty-printing, richer string/formatting helpers, and
-  a SQLite driver implementing the db traits.
-- HTTP client maturity: cookies, multipart, and streaming request/response
-  bodies are still pending.
+  a SQLite driver implementing `DbDriver` / `DbConn` / `DbRows`. (SQLite **FFI**
+  example + vendored amalgamation + `examples/ffi` already exist; no
+  `stdlib/sqlite.aegis` driver yet.)
+- HTTP client streaming request/response bodies. (Cookies, multipart, redirects,
+  chunked, timeouts, retries, proxy already shipped; HTTP client maturity
+  `[x]`.)
 

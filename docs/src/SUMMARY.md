@@ -30,6 +30,7 @@
   - [Auth](stdlib/auth.md)
   - [Net](stdlib/net.md)
   - [HTTP](stdlib/http.md)
+  - [WebSocket](stdlib/ws.md)
   - [Channels](stdlib/channel.md)
   - [Testing](stdlib/test.md)
   - [TOML](stdlib/toml.md)

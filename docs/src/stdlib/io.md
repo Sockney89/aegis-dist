@@ -49,5 +49,19 @@ A `match` on a `Result` binds its payload by reference, so a bound `String`
 supports the full string surface. The test suite verifies these behaviors
 against scratch files and directories, including the `err` path on a missing
 file.
+## Async I/O reactor builtins
+
+These are compiler builtins (no module import) that integrate with the runtime
+event loop:
+
+| Function | Returns | Notes |
+| --- | --- | --- |
+| `io_watch(handle, events, closure)` | `Int` | register readiness interest; `events` uses the poll bitmask (1 = readable, 2 = writable, 4 = error/hup); closure is retained until unwatch/close; 0 on success |
+| `io_unwatch(handle)` | `Empty` | remove interest and release the retained closure |
+
+`Net.watch_conn` / `watch_listener` / `watch_udp` (in `net.aegis`) are thin
+wrappers over `io_watch` typed for each handle kind. See `net.md` for the
+async pattern and exit semantics.
+
 Compiler builtins (layer 1) need no file. Seed-module methods (for example
 `String.replace`) are available automatically because the compiler preloads

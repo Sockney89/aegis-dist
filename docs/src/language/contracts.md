@@ -5,8 +5,13 @@ postcondition. The compiler carries them into the generated binary, which checks
 them at runtime. A violated contract aborts with a diagnostic such as:
 
 ```
-AEGIS ASSERT FAILED: BankAccount.deposit: requires failed
+AEGIS FAULT [contract] BankAccount.deposit: requires failed at 15:5
 ```
+
+The report names the method, which contract failed, and the source line/column.
+Fatal runtime errors (bounds, missing keys, division by zero) use the same
+`AEGIS FAULT [kind]` format; a process crash that escapes them is reported by
+the crash handler with a backtrace instead of dying silently.
 
 ```aegis
 impl BankAccount {
