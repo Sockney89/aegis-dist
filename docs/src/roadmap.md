@@ -44,7 +44,8 @@ standard library support, and what is still on the way.
 - SHA-256, HMAC-SHA256, and AES-256-GCM crypto builtins.
 - Regex matcher with `.`, `*`, `+`, `?`, classes, anchors, alternation,
   and escapes.
-- Database interface traits (Go-style `DbDriver`/`DbConn`/`DbRows`).
+- Database interface (`DbDriver`) with the `Db`/`Stmt`/`Rows` facade and a
+  SQLite reference driver (`stdlib/db`).
 - Blocking TCP and UDP networking, socket polling/timeouts, and an
   HTTP/1.1 server with keep-alive, WebSocket upgrade handshake and
   framing, and threaded serving (`serve_threaded`).
@@ -67,14 +68,13 @@ standard library support, and what is still on the way.
 
 ## On the way
 
-- Cross-compilation between the supported targets.
+- Cross-compiled executables: object emission for both targets, the per-target
+  runtime and linker selection are done; linking a foreign target still needs
+  that target's toolchain.
 - Multi-threaded hot-swap (MT6): stop-the-world + per-thread migration.
 - True in-place code replacement for hot-swap (currently state migration only)
   and richer `export fn` marshaling (e.g. `Str`) for swappable modules.
-- Stdlib depth: JSON pretty-printing, richer string/formatting helpers, and
-  a SQLite driver implementing `DbDriver` / `DbConn` / `DbRows`. (SQLite **FFI**
-  example + vendored amalgamation + `examples/ffi` already exist; no
-  `stdlib/sqlite.aegis` driver yet.)
+- Stdlib depth: richer string/formatting helpers.
 - HTTP client streaming request/response bodies. (Cookies, multipart, redirects,
   chunked, timeouts, retries, proxy already shipped; HTTP client maturity
   `[x]`.)

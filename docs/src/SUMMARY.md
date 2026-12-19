@@ -25,6 +25,7 @@
   - [Hashing](stdlib/hashing.md)
   - [Encoding](stdlib/encoding.md)
   - [Database interface](stdlib/db.md)
+  - [SQLite driver](stdlib/sqlite.md)
   - [Regex](stdlib/regex.md)
   - [Logging](stdlib/log.md)
   - [Auth](stdlib/auth.md)

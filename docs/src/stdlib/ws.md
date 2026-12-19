@@ -31,7 +31,10 @@ ws.close(conn, 1000)
 3=ping, 4=pong), `close_code: Int`.
 
 Client frames are masked automatically (RFC 6455). The runtime auto-responds to
-incoming pings with pongs during `recv_text`/`recv_frame`.
+incoming pings with pongs during `recv_text`/`recv_frame`. Payload lengths use
+the full 64-bit extended form on both send and receive, continuation frames are
+reassembled into one message, and the mask direction is enforced (clients mask,
+servers do not).
 
 ## SSE helpers
 

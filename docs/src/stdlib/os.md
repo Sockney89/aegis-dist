@@ -81,6 +81,44 @@ match os.shell("echo hello | tr a-z A-Z") {
 **An argument may not contain a newline**, and empty arguments are
 dropped. Each captured stream is capped at 1 MiB.
 
+## Streaming child processes
+
+`exec`/`shell` wait for the child. To read output while it runs, write to its
+stdin, time it out, or kill it, use `Process` (`stdlib/process.aegis`, also
+preloaded):
+
+```aegis
+let p = Process { }
+match p.spawn("cmd.exe", ["/c", "dir"]) {   // POSIX: "/bin/sh", ["-c", "ls"]
+    ok(c) => {
+        let head = c.read_out(4096)         // blocking; "" at EOF
+        let code = c.wait()
+        c.close()
+    }
+    err(why) => { println(why) }
+}
+```
+
+| Method | Returns | Notes |
+| --- | --- | --- |
+| `p.spawn(program, args)` | `Result[Child, Str]` | piped stdout/stderr |
+| `p.spawn_in(program, args, cwd, stdin)` | `Result[Child, Str]` | `cwd` empty = inherit; `stdin` opens a pipe |
+| `p.shell(command)` | `Result[Child, Str]` | platform shell |
+| `p.output(program, args)` | `Result[Output, Str]` | spawn, drain both streams, wait |
+| `c.read_out(max)` / `c.read_err(max)` | `Str` | blocking; `""` at EOF |
+| `c.write_in(s)` / `c.close_in()` | `Int` | stdin pipe; close_in signals EOF |
+| `c.try_wait()` | `Int` | `-1` while running, else the exit code |
+| `c.wait()` | `Int` | blocking |
+| `c.wait_timeout(ms)` | `Int` | `-2` on timeout |
+| `c.wait_output()` | `Output` | drains both streams, then waits |
+| `c.kill()` / `c.close()` | `Int` | terminate / close handles |
+
+`wait_output` is the safe default: draining both streams while the child runs
+avoids a deadlock when a child fills a pipe you are not reading. A bare
+`wait()` while the child is still writing can block. Exit codes are the
+process status, or `128 + signal` on POSIX. `spawn` is program + arguments
+only (no shell); `shell` is there when a command line is wanted.
+
 ## Paths
 
 The separator is **not** abstracted (the same rule as `read_file`): pass

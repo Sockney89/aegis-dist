@@ -32,6 +32,29 @@ let back = csv.encode(rows)   // "name,note\nalice,\"x, y\"\n"
 `encode` quotes a field only when it contains a comma, quote, CR, or LF, and
 doubles any embedded quote. For canonical input, `encode(parse(t)) == t`.
 
+### Row binding
+
+`CsvCodec` binds a struct to one CSV row:
+
+```aegis
+trait CsvCodec {
+    fn to_row(self) -> List[Str]
+    fn from_row(self, row: List[Str]) -> Result[Self, Str]
+}
+
+impl CsvCodec for User {
+    fn to_row(self) -> List[Str] { return [str(self.id), self.name] }
+    fn from_row(self, row: List[Str]) -> Result[User, Str] {
+        let csv = Csv { }
+        return ok(User { id: csv.col_int(row, 0)?, name: csv.col(row, 1) })
+    }
+}
+```
+
+`col(row, i)` is bounds-safe (`""` when short), `col_int`/`col_float` return
+`Result` with the column index and offending text on failure.
+`tests/e2e/bind_suite.aegis` covers the round-trip and the error path.
+
 ## Tables (`stdlib/table.aegis`)
 
 `Table.render(headers, rows)` turns a header `List[Str]` and a `List[List[Str]]`

@@ -1125,11 +1125,10 @@ match r {
 ```
 
 `|` joins alternative patterns in one arm (`1 | 2 | 3 => { ... }`). `_` is
-the catch-all wildcard, usable only as the whole pattern of an arm — it
-cannot appear inside a constructor pattern (`err(_)` is not accepted; bind
-the field as `err(e)` and ignore `e`). Patterns cover the error
-constructors: `ok(v)` / `err(e)` for `Result[T, E]` and `some(v)` / `none`
-for `Option[T]`. The compiler rejects unhandled `Result`/`Option`
+the catch-all wildcard as a whole pattern, and it may also stand in for a
+constructor payload (`err(_)`, `some(_)`, `Kind::Pair(_)`). Patterns cover the
+error constructors: `ok(v)` / `err(e)` for `Result[T, E]` and `some(v)` /
+`none` for `Option[T]`. The compiler rejects unhandled `Result`/`Option`
 scrutinees; `?` propagates them.
 
 ### Pattern depth
@@ -1189,6 +1188,28 @@ level: when a payload is broken out into nested variants, all of its variants
 must be covered too — `Kind::Pair(Kind::Int(n))` alone reports
 `non-exhaustive match on 'Kind': missing Pair, Nil inside Pair::Kind`. A `_` or
 plain-name payload bind counts as a catch-all for the inner enum.
+
+### match as an expression
+
+In value position `match` produces the matched arm's value, so each arm body is
+a single expression instead of a block (blocks are not expressions in Aegis):
+
+```aegis
+let label = match n {
+    0 => "zero"
+    1 | 2 => "small"
+    k if k < 0 => "negative"
+    _ => "big"
+}
+```
+
+The expression form has the same patterns, guards, `|` alternatives and
+exhaustiveness rules as the statement form. Arm types must agree: the first arm
+fixes the result type, and a later arm of an incompatible type is an error
+(`match arms have incompatible types`). Because arm bodies are expressions,
+multi-statement arms need the statement form. A `match` in statement position
+is always the statement form, so bind or pass an expression match where you
+want its value.
 
 ## Errors as values
 
@@ -2043,13 +2064,16 @@ enum Json {
     Null,
     Bool(Bool),
     Num(Float),
+    Int(Int),
     Str(String),
     Arr(List[Json]),
     Obj(Map[String, Json]),
 }
 ```
 
-`Null`, `Bool`, `Num`, `Str` are scalars; `Arr`/`Obj` carry container payloads.
+`Null`, `Bool`, `Num`, `Int`, `Str` are scalars; `Arr`/`Obj` carry container
+payloads. Integer literals parse to `Int` (full i64 precision); anything with a
+fraction or exponent is a `Num` (f64). Both report `type_of` as `"num"`.
 Because a container can hold enum values, a `List[Json]` or
 `Map[String, Json]` can store *any* JSON value, including nested arrays and
 objects.
@@ -2091,8 +2115,8 @@ mismatch instead of aborting:
 | --- | --- | --- |
 | `is_null(j)` | `Bool` | true for `Json::Null` |
 | `as_bool(j)` | `Option[Bool]` | |
-| `as_float(j)` | `Option[Float]` | |
-| `as_int(j)` | `Option[Int]` | whole `Num`s only (`f == f.floor()`) |
+| `as_float(j)` | `Option[Float]` | `Int` widens |
+| `as_int(j)` | `Option[Int]` | `Int` exactly; whole `Num`s only (`f == f.floor()`) |
 | `as_str(j)` | `Option[String]` | decoded string value |
 | `as_arr(j)` | `Option[List[Json]]` | |
 | `as_obj(j)` | `Option[Map[String, Json]]` | |
@@ -2112,7 +2136,7 @@ let name = jp.get(person, "name")
 `to_string(j)` produces compact JSON (`{"a":[1,2],"b":null}` — no whitespace).
 `quote(s)` renders a `String` as a `"..."` literal with `\"`, `\\`, `\n`,
 `\t`, `\r` escapes, so object keys and string values round-trip. `Num` values
-are written with `str(f)`.
+are written with `str(f)`, `Int` values with `str(i)` (exact).
 
 ```aegis
 let s = jp.to_string(doc)     // "{\"y\":true,\"z\":null,\"s\":\"hi\n\"}"
@@ -2150,7 +2174,41 @@ let j = Json::Obj(m)
 let s = JsonParser {}.to_string(j)   // {"name":"alice","age":30}
 ```
 
-Arrays: Json::Arr(xs) where xs: List[Json]. Use Json::Null, Json::Bool(b), Json::Num(f), Json::Str(s).
+Arrays: Json::Arr(xs) where xs: List[Json]. Use Json::Null, Json::Bool(b), Json::Num(f), Json::Int(i), Json::Str(s).
+
+## Data binding
+
+`JsonCodec` is the per-type binding trait:
+
+```aegis
+trait JsonCodec {
+    fn to_json(self) -> Json
+    fn from_json(self, j: Json) -> Result[Self, Str]
+}
+
+struct User { id: Int, name: Str }
+
+impl JsonCodec for User {
+    fn to_json(self) -> Json {
+        return Json::Obj({ "id": Json::Int(self.id), "name": Json::Str(self.name) })
+    }
+    fn from_json(self, j: Json) -> Result[User, Str] {
+        let jp = JsonParser { }
+        return ok(User { id: jp.req_int(j, "id")?, name: jp.req_str(j, "name")? })
+    }
+}
+```
+
+The field helpers report the field and the actual type instead of aborting:
+
+| Helper | Returns | Error text |
+| --- | --- | --- |
+| `req_str(j, key)` | `Result[Str, Str]` | `missing field 'x'` / `field 'x': expected Str, got num` |
+| `req_int` / `req_float` / `req_bool` | `Result[T, Str]` | same shape |
+| `req_arr` / `req_obj` | `Result[..., Str]` | same shape |
+| `opt_str(j, key)` | `Str` | `""` when absent or not a string |
+
+`tests/e2e/bind_suite.aegis` is the worked example (round-trip plus error cases).
 
 
 ## New in 0.1.4
@@ -2195,6 +2253,29 @@ let back = csv.encode(rows)   // "name,note\nalice,\"x, y\"\n"
 
 `encode` quotes a field only when it contains a comma, quote, CR, or LF, and
 doubles any embedded quote. For canonical input, `encode(parse(t)) == t`.
+
+### Row binding
+
+`CsvCodec` binds a struct to one CSV row:
+
+```aegis
+trait CsvCodec {
+    fn to_row(self) -> List[Str]
+    fn from_row(self, row: List[Str]) -> Result[Self, Str]
+}
+
+impl CsvCodec for User {
+    fn to_row(self) -> List[Str] { return [str(self.id), self.name] }
+    fn from_row(self, row: List[Str]) -> Result[User, Str] {
+        let csv = Csv { }
+        return ok(User { id: csv.col_int(row, 0)?, name: csv.col(row, 1) })
+    }
+}
+```
+
+`col(row, i)` is bounds-safe (`""` when short), `col_int`/`col_float` return
+`Result` with the column index and offending text on failure.
+`tests/e2e/bind_suite.aegis` covers the round-trip and the error path.
 
 ## Tables (`stdlib/table.aegis`)
 
@@ -2385,6 +2466,44 @@ match os.shell("echo hello | tr a-z A-Z") {
 **An argument may not contain a newline**, and empty arguments are
 dropped. Each captured stream is capped at 1 MiB.
 
+## Streaming child processes
+
+`exec`/`shell` wait for the child. To read output while it runs, write to its
+stdin, time it out, or kill it, use `Process` (`stdlib/process.aegis`, also
+preloaded):
+
+```aegis
+let p = Process { }
+match p.spawn("cmd.exe", ["/c", "dir"]) {   // POSIX: "/bin/sh", ["-c", "ls"]
+    ok(c) => {
+        let head = c.read_out(4096)         // blocking; "" at EOF
+        let code = c.wait()
+        c.close()
+    }
+    err(why) => { println(why) }
+}
+```
+
+| Method | Returns | Notes |
+| --- | --- | --- |
+| `p.spawn(program, args)` | `Result[Child, Str]` | piped stdout/stderr |
+| `p.spawn_in(program, args, cwd, stdin)` | `Result[Child, Str]` | `cwd` empty = inherit; `stdin` opens a pipe |
+| `p.shell(command)` | `Result[Child, Str]` | platform shell |
+| `p.output(program, args)` | `Result[Output, Str]` | spawn, drain both streams, wait |
+| `c.read_out(max)` / `c.read_err(max)` | `Str` | blocking; `""` at EOF |
+| `c.write_in(s)` / `c.close_in()` | `Int` | stdin pipe; close_in signals EOF |
+| `c.try_wait()` | `Int` | `-1` while running, else the exit code |
+| `c.wait()` | `Int` | blocking |
+| `c.wait_timeout(ms)` | `Int` | `-2` on timeout |
+| `c.wait_output()` | `Output` | drains both streams, then waits |
+| `c.kill()` / `c.close()` | `Int` | terminate / close handles |
+
+`wait_output` is the safe default: draining both streams while the child runs
+avoids a deadlock when a child fills a pipe you are not reading. A bare
+`wait()` while the child is still writing can block. Exit codes are the
+process status, or `128 + signal` on POSIX. `spawn` is program + arguments
+only (no shell); `shell` is there when a command line is wanted.
+
 ## Paths
 
 The separator is **not** abstracted (the same rule as `read_file`): pass
@@ -2560,25 +2679,100 @@ decoded content.
 
 # stdlib/db
 
-# Database interface (experimental)
+# Database interface
 
-`stdlib/db.aegis` defines Go-style traits for database drivers:
+`stdlib/db/db.aegis` is a driver-injected database layer (Go-style). A driver
+implements `DbDriver`; the `Db`/`Stmt`/`Rows` facade adds typed access, error
+mapping and transactions, so application code depends only on the facade.
 
-- `DbDriver`: `open(path) -> DbConn`
-- `DbConn`: `exec(sql) -> Int`, `close()`
-- `DbRows`: `next()`, `get_str(i)`, `get_int(i)`, `get_float(i)`
+```aegis
+let drv = SqliteDriver { }
+let conn = drv.open(":memory:")
+let db = Db { driver: &DbDriver(drv), conn: conn }
 
-Drivers implement these traits; application code depends only on the traits.
-A SQLite driver is not auto-loaded (it requires linking SQLite); see the
-e2e SQLite suite for a concrete FFI example.
+match db.query("SELECT name FROM items") {
+    ok(rows) => {
+        while rows.next() {
+            println(rows.get_str(0))
+        }
+        rows.close()
+    }
+    err(m) => { println(m) }
+}
+```
 
-The traits are intentionally small and do not define transactions, parameter
-binding, or row ownership. A concrete driver can expose those capabilities
-through additional methods while keeping application code dependent on the
-common operations. `DbRows.next()` reports whether another row is available;
-the typed getters read the current row by zero-based column index. Error
-conventions are left to the concrete driver because the original trait returns
-simple scalar values.
+## Facade
+
+- `Db`: `exec(sql) -> Result[Int, Str]`, `prepare(sql) -> Result[Stmt, Str]`,
+  `query(sql) -> Result[Rows, Str]`, `begin()/commit()/rollback()`,
+  `errmsg() -> Str`, `close() -> Int`.
+- `Stmt`: `bind_text/bind_int/bind_float(i, v) -> Int`,
+  `step() -> Int` (1 row, 0 done, negative error), `next() -> Bool`,
+  `get_str/get_int/get_float(i)`, `column_count()`, `column_name(i)`,
+  `close() -> Int`.
+- `Rows`: `next() -> Bool`, the typed getters, `columns() -> List[Str]`,
+  `close() -> Int`.
+
+Bind parameters are 1-based; column indexes are 0-based.
+
+## Writing a driver
+
+Implement `DbDriver`: `open`, `close`, `errmsg`, `exec`, `prepare`,
+`bind_text/bind_int/bind_float`, `step`, `finalize`, `col_count`, `col_name`,
+`col_str/col_int/col_float`. The driver contract:
+
+- `open` and `prepare` return `null` on failure.
+- `exec`, `bind_*`, `finalize` and `close` return `0` on success.
+- `step` returns `1` for a row, `0` when done, negative on error.
+- `errmsg` returns the connection's last error text.
+
+`Conn` and `Stmt` are phantom handle tags: a C driver types its pointers as
+`Handle[Conn]` / `Handle[Stmt]` (`Handle[Tag]` tags are never resolved or
+converted, so any driver can use them for its own pointer types).
+
+The driver value must outlive every `Db`, `Stmt` and `Rows` created from it: a
+trait reference points at the driver's storage in the creating frame.
+
+`stdlib/db/sqlite.aegis` is the reference implementation; see the
+[SQLite driver](sqlite.md) page.
+
+
+# stdlib/sqlite
+
+# SQLite driver
+
+`stdlib/db/sqlite.aegis` implements `DbDriver` for SQLite. It is opt-in:
+it lives outside the prelude (so a plain build never needs SQLite), needs
+`stdlib/db/db.aegis` for the traits, and needs the SQLite library (or its
+amalgamation) at link time.
+
+```powershell
+aegis app.aegis stdlib\db\db.aegis stdlib\db\sqlite.aegis vendor\sqlite3.c `
+      --emit-exe app.exe --main App::main
+```
+
+```aegis
+let drv = SqliteDriver { }
+let conn = drv.open("app.db")
+if conn == null {
+    println("could not open the database")
+    return 1
+}
+let db = Db { driver: &DbDriver(drv), conn: conn }
+
+match db.exec("CREATE TABLE IF NOT EXISTS items(name TEXT)") {
+    ok(n) => { }
+    err(m) => { println(m) }
+}
+db.close()
+```
+
+Text parameters are bound with a NULL destructor (`SQLITE_STATIC`): Aegis
+strings are never freed, so the buffer outlives the statement. Column text is
+snapshotted into an Aegis string, so it stays valid after the next `step`.
+
+See `tests/e2e/sqlite_driver_suite.aegis` for a complete example (open, DDL,
+bound inserts, row reads, column metadata, rollback/commit, error path).
 
 
 # stdlib/regex
@@ -2926,7 +3120,7 @@ let rc = http.serve(8080, handler())   // supervised by default
 
 | Type | Fields |
 | --- | --- |
-| `Request` | `method: Str`, `path: Str`, `params: Map[Str, Str]`, `headers: Map[Str, Str]`, `body: Str`, `query: Map[Str, Str]` |
+| `Request` | `method: Str`, `path: Str`, `params: Map[Str, Str]`, `headers: Map[Str, Str]`, `body: Str`, `query: Map[Str, Str]`, `version: Str` |
 | `Response` | `status: Int`, `headers: Map[Str, Str]`, `body: Str` |
 
 | Method | Returns | Notes |
@@ -2938,6 +3132,10 @@ let rc = http.serve(8080, handler())   // supervised by default
 | `respond_json(body)` | `Response` | status 200 with `Content-Type: application/json; charset=utf-8` |
 | `json_escape(s)` | `Str` | escape a string for safe inclusion in a JSON string literal |
 | `serve_on(net, listener, handler)` | `Int` | answer exactly one connection on a pre-bound listener, then release it |
+| `serve_on_max(net, listener, handler, max)` | `Int` | `serve_on` with a request size cap in bytes |
+| `respond_status(code, body)` | `Response` | arbitrary status code |
+| `redirect(code, location)` | `Response` | status + `Location` header |
+| `with_cookie(r, name, value)` | `Response` | sets `Set-Cookie: name=value` |
 | `serve(port, handler)` | `Int` | listen on `127.0.0.1` and run a supervised multi-process service (workers restart on fault) |
 | `serve_inline(port, handler)` | `Int` | single-process accept loop (old `serve` behavior) |
 | `Service.start(port, workers)` | `Int` | runtime supervisor entry: `0` parent, `1` worker, `2` inline fallback, `<0` bind failure |
@@ -2960,19 +3158,86 @@ keep their case; lookups on `Request.headers` are case-sensitive, and a
 duplicate request header collapses to the last value. Custom
 `Content-Length`/`Connection` entries cannot be overridden.
 
-## Request parsing
+## Request parsing and connections
 
-`parse_request` splits the raw bytes on the first blank line
-(`"\r\n\r\n"`), parses the header lines into `Request.headers` (a
-`Map[Str, Str]`), and sets `path` to include the query string (split on `?`
-yourself). Reads stop at the header terminator or the 64 KiB cap
-(`read_request`), which covers GET and POST-with-body; there is no chunked
-encoding. Keep-alive is supported: `response_text_ex(r, true)` emits
-`Connection: keep-alive` and `serve`/`serve_on` reuse the connection for
-subsequent requests until the peer closes. A
-malformed request is reported as a `Request` whose `method` is `""` (check with
-`is_valid`) - v1 cannot carry a struct inside `Option[...]`, so the empty
-sentinel is the error channel rather than `none`.
+`parse_request` splits the request at the header terminator, parses the header
+lines into `Request.headers` (a `Map[Str, Str]`), records the request line's
+`method`, `path` (query included - use `strip_query`) and `version`, and decodes
+a chunked body.
+
+Requests are framed exactly: one ends at `header_end + Content-Length` (or at
+the end of the chunked body), and bytes after it stay buffered for the next
+request. **Pipelining works**, and a body never contains the next request.
+`max` caps the whole request (64 KiB by default; `read_request_max` /
+`serve_on_max` for more); the header section has its own 16 KiB cap and is
+answered with 431.
+
+Connection behavior follows HTTP/1.1: HTTP/1.1 keeps the connection open unless
+`Connection: close`; HTTP/1.0 closes unless `Connection: keep-alive`. Any
+400/413/431/505 response closes the connection. Conflicting framing is rejected
+with 400 (`Transfer-Encoding` together with `Content-Length`, disagreeing
+duplicate `Content-Length` values, a non-numeric length); only
+`Transfer-Encoding: chunked` is accepted. `HEAD` responses carry the headers
+(including `Content-Length`) but no body, and `204`/`304` responses carry no
+body.
+
+A malformed request line is reported as a `Request` whose `method` is `""`
+(check with `is_valid`) - v1 cannot carry a struct inside `Option[...]`, so the
+empty sentinel is the error channel rather than `none`.
+
+## Forms, middleware, static files and streaming
+
+**Multipart forms.** `parse_multipart(req)` decodes a `multipart/form-data`
+body into `List[Part]`, where `Part { name: Str, filename: Str, data: Str }`
+holds the field name, the optional file name and the raw bytes. `boundary_of`
+extracts the boundary from a `Content-Type` value, and `header_param` reads a
+`key="value"` parameter from a part header.
+
+```aegis
+let http = Http {}
+let parts = http.parse_multipart(req)
+loop p in parts {
+    println(p.name + " = " + p.data)
+}
+```
+
+**Middleware.** `Server { handler, pre, post }` composes a handler:
+`pre` functions transform the `Request` in order, `post` functions transform the
+`Response` in reverse order (onion model), and `compose()` returns a plain
+`fn(Request) -> Response` for `serve_on`/`serve`.
+
+```aegis
+let srv = Server {
+    handler: handler(),
+    pre: [|req: Request| -> Request { return req }],
+    post: [|req: Request, resp: Response| -> Response { return resp }]
+}
+let composed = srv.compose()
+```
+
+**Static files.** `static_dir(url_path, root)` maps a URL path under a root
+directory (`"/"` -> `index.html`), rejects `..`/backslash traversal and missing
+files with 404, and sets the MIME type from the extension. `static_handler(root)`
+wraps it as a handler; `static_file(path)` serves one file.
+
+**Streaming responses.** `serve_stream_on(net, listener, handler)` calls
+`handler(req, stream)` where `Stream` writes the response incrementally:
+`begin(code, headers)` sends the status line and headers with
+`Transfer-Encoding: chunked`, `write_chunk(text)` / `sse(event, data)` append
+chunks, and `end()` sends the terminator.
+
+```aegis
+fn handler(self) -> fn(Request, Stream) -> Empty {
+    return |req: Request, st: Stream| -> Empty {
+        let mut hs: Map[Str, Str] = {}
+        hs.insert("Content-Type", "text/event-stream")
+        let b = st.begin(200, hs)
+        let w = st.sse("tick", "1")
+        let e = st.end()
+        return
+    }
+}
+```
 
 ## TLS clients
 
@@ -3022,6 +3287,12 @@ forked (memory snapshot at fork); on Windows workers re-exec the executable, so
 application init before `serve` runs again in each worker (`Service.isChild()`
 lets code skip parent-only init). Supervision requires a single-threaded build
 (`--threads 1`); threaded builds fall back to the inline loop.
+
+A supervised worker can retire itself to bound long-running memory: set
+`AEGIS_WORKER_RECYCLE_REQUESTS` to a positive count and a worker exits after
+that many connections, after which the supervisor restarts it exactly like a
+faulted worker. This is opt-in because in-worker actor state is lost on
+retirement; keep supervised handlers stateless or persist state externally.
 
 ## Client helpers
 
@@ -3188,7 +3459,10 @@ ws.close(conn, 1000)
 3=ping, 4=pong), `close_code: Int`.
 
 Client frames are masked automatically (RFC 6455). The runtime auto-responds to
-incoming pings with pongs during `recv_text`/`recv_frame`.
+incoming pings with pongs during `recv_text`/`recv_frame`. Payload lengths use
+the full 64-bit extended form on both send and receive, continuation frames are
+reassembled into one message, and the mask direction is enforced (clients mask,
+servers do not).
 
 ## SSE helpers
 
@@ -3604,6 +3878,11 @@ The last form forwards everything after `aegis` to the compiler, so
 `aegis hello.aegis --main Greeter::greet --emit-exe hello` is exactly
 `compiler hello.aegis --main Greeter::greet --emit-exe hello`.
 
+Output is plain when piped and styled on a terminal. `--color <auto|always|never>`
+controls it explicitly; `AEGIS_COLOR` and `NO_COLOR` are also honoured. `build`,
+`run`, and `check` show a progress indicator on a terminal, and report a green
+`ok` line on success.
+
 ## Project workflow
 
 For multi-file projects, Aegis supports a manifest (`aegis.toml` or
@@ -3979,7 +4258,8 @@ standard library support, and what is still on the way.
 - SHA-256, HMAC-SHA256, and AES-256-GCM crypto builtins.
 - Regex matcher with `.`, `*`, `+`, `?`, classes, anchors, alternation,
   and escapes.
-- Database interface traits (Go-style `DbDriver`/`DbConn`/`DbRows`).
+- Database interface (`DbDriver`) with the `Db`/`Stmt`/`Rows` facade and a
+  SQLite reference driver (`stdlib/db`).
 - Blocking TCP and UDP networking, socket polling/timeouts, and an
   HTTP/1.1 server with keep-alive, WebSocket upgrade handshake and
   framing, and threaded serving (`serve_threaded`).
@@ -4002,14 +4282,13 @@ standard library support, and what is still on the way.
 
 ## On the way
 
-- Cross-compilation between the supported targets.
+- Cross-compiled executables: object emission for both targets, the per-target
+  runtime and linker selection are done; linking a foreign target still needs
+  that target's toolchain.
 - Multi-threaded hot-swap (MT6): stop-the-world + per-thread migration.
 - True in-place code replacement for hot-swap (currently state migration only)
   and richer `export fn` marshaling (e.g. `Str`) for swappable modules.
-- Stdlib depth: JSON pretty-printing, richer string/formatting helpers, and
-  a SQLite driver implementing `DbDriver` / `DbConn` / `DbRows`. (SQLite **FFI**
-  example + vendored amalgamation + `examples/ffi` already exist; no
-  `stdlib/sqlite.aegis` driver yet.)
+- Stdlib depth: richer string/formatting helpers.
 - HTTP client streaming request/response bodies. (Cookies, multipart, redirects,
   chunked, timeouts, retries, proxy already shipped; HTTP client maturity
   `[x]`.)

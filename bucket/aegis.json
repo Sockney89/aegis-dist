@@ -1,5 +1,5 @@
 {
-    "version": "0.8.0",
+    "version": "0.9.0",
     "description":  "Aegis: a contract-aware, event-driven systems language (compiler, MCP server, stdlib).",
     "homepage":  "https://github.com/Sockney89/aegis-dist",
     "license":  {
@@ -8,8 +8,8 @@
                 },
     "architecture":  {
                          "64bit":  {
-                                       "url":  "https://github.com/Sockney89/aegis-dist/releases/download/v0.8.0/aegis-x86_64-pc-windows-msvc.zip",
-                                       "hash":  "970e416a8d8834f51100d2560270ffe5a9ed7a1f3fecbdcf4b7b1ded6bf2bf9a"
+                                       "url":  "https://github.com/Sockney89/aegis-dist/releases/download/v0.9.0/aegis-x86_64-pc-windows-msvc.zip",
+                                       "hash":  "7eb0e8f18949b25d9d2fb78fdad5da5cf79addb025acb28ea851a6014f5d5f06"
                                    }
                      },
     "bin":  [

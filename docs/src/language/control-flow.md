@@ -178,11 +178,10 @@ match r {
 ```
 
 `|` joins alternative patterns in one arm (`1 | 2 | 3 => { ... }`). `_` is
-the catch-all wildcard, usable only as the whole pattern of an arm — it
-cannot appear inside a constructor pattern (`err(_)` is not accepted; bind
-the field as `err(e)` and ignore `e`). Patterns cover the error
-constructors: `ok(v)` / `err(e)` for `Result[T, E]` and `some(v)` / `none`
-for `Option[T]`. The compiler rejects unhandled `Result`/`Option`
+the catch-all wildcard as a whole pattern, and it may also stand in for a
+constructor payload (`err(_)`, `some(_)`, `Kind::Pair(_)`). Patterns cover the
+error constructors: `ok(v)` / `err(e)` for `Result[T, E]` and `some(v)` /
+`none` for `Option[T]`. The compiler rejects unhandled `Result`/`Option`
 scrutinees; `?` propagates them.
 
 ### Pattern depth
@@ -242,6 +241,28 @@ level: when a payload is broken out into nested variants, all of its variants
 must be covered too — `Kind::Pair(Kind::Int(n))` alone reports
 `non-exhaustive match on 'Kind': missing Pair, Nil inside Pair::Kind`. A `_` or
 plain-name payload bind counts as a catch-all for the inner enum.
+
+### match as an expression
+
+In value position `match` produces the matched arm's value, so each arm body is
+a single expression instead of a block (blocks are not expressions in Aegis):
+
+```aegis
+let label = match n {
+    0 => "zero"
+    1 | 2 => "small"
+    k if k < 0 => "negative"
+    _ => "big"
+}
+```
+
+The expression form has the same patterns, guards, `|` alternatives and
+exhaustiveness rules as the statement form. Arm types must agree: the first arm
+fixes the result type, and a later arm of an incompatible type is an error
+(`match arms have incompatible types`). Because arm bodies are expressions,
+multi-statement arms need the statement form. A `match` in statement position
+is always the statement form, so bind or pass an expression match where you
+want its value.
 
 ## Errors as values
 

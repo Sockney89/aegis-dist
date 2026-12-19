@@ -16,6 +16,11 @@ The last form forwards everything after `aegis` to the compiler, so
 `aegis hello.aegis --main Greeter::greet --emit-exe hello` is exactly
 `compiler hello.aegis --main Greeter::greet --emit-exe hello`.
 
+Output is plain when piped and styled on a terminal. `--color <auto|always|never>`
+controls it explicitly; `AEGIS_COLOR` and `NO_COLOR` are also honoured. `build`,
+`run`, and `check` show a progress indicator on a terminal, and report a green
+`ok` line on success.
+
 ## Project workflow
 
 For multi-file projects, Aegis supports a manifest (`aegis.toml` or
